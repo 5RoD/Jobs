@@ -6,6 +6,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.function.DoubleConsumer;
+import java.util.function.DoublePredicate;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -23,6 +25,7 @@ import com.gamingmesh.jobs.container.Job;
 import com.gamingmesh.jobs.container.JobItems;
 import com.gamingmesh.jobs.container.JobProgression;
 import com.gamingmesh.jobs.container.JobsPlayer;
+import com.gamingmesh.jobs.container.PlayerPoints;
 import com.gamingmesh.jobs.container.ShopItem;
 import com.gamingmesh.jobs.stuff.GiveItem;
 
@@ -224,12 +227,25 @@ public class ShopManager {
                         }
                     }
 
-                    if (item.getPointPrice() > 0 && (jPlayer.getPointsData().getCurrentPoints() <= 0 || jPlayer.getPointsData().getCurrentPoints() < item.getPointPrice())) {
+                    double pointPrice = item.getPointPrice();
+                    double vaultPrice = item.getVaultPrice();
+
+                    if (!Double.isFinite(pointPrice) || pointPrice < 0D) {
                         player.sendMessage(Jobs.getLanguage().getMessage("command.shop.info.NoPoints"));
                         return;
                     }
 
-                    if (item.getVaultPrice() > 0 && (jPlayer.getBalance() <= 0 || jPlayer.getBalance() < item.getVaultPrice())) {
+                    if (!Double.isFinite(vaultPrice) || vaultPrice < 0D) {
+                        player.sendMessage(Jobs.getLanguage().getMessage("command.shop.info.NoMoney"));
+                        return;
+                    }
+
+                    if (pointPrice > 0 && !jPlayer.getPointsData().havePoints(pointPrice)) {
+                        player.sendMessage(Jobs.getLanguage().getMessage("command.shop.info.NoPoints"));
+                        return;
+                    }
+
+                    if (vaultPrice > 0 && (!Double.isFinite(jPlayer.getBalance()) || jPlayer.getBalance() <= 0 || jPlayer.getBalance() < vaultPrice)) {
                         player.sendMessage(Jobs.getLanguage().getMessage("command.shop.info.NoMoney"));
                         return;
                     }
@@ -243,6 +259,34 @@ public class ShopManager {
                     if (player.getInventory().firstEmpty() == -1) {
                         player.sendMessage(Jobs.getLanguage().getMessage("message.crafting.fullinventory"));
                         return;
+                    }
+
+                    PurchaseChargeResult chargeResult = chargePurchase(
+                            pointPrice,
+                            vaultPrice,
+                            jPlayer.getPointsData(),
+                            jPlayer::withdraw,
+                            refund -> Jobs.getEconomy().getEconomy().depositPlayer(player, refund));
+
+                    if (chargeResult == PurchaseChargeResult.NO_MONEY) {
+                        player.sendMessage(Jobs.getLanguage().getMessage("command.shop.info.NoMoney"));
+                        return;
+                    }
+                    if (chargeResult == PurchaseChargeResult.NO_POINTS) {
+                        player.sendMessage(Jobs.getLanguage().getMessage("command.shop.info.NoPoints"));
+                        return;
+                    }
+                    if (chargeResult != PurchaseChargeResult.OK) {
+                        return;
+                    }
+
+                    if (pointPrice > 0) {
+                        Jobs.getJobsDAO().savePoints(jPlayer);
+                        player.sendMessage(Jobs.getLanguage().getMessage("command.shop.info.Paid", "%amount%", pointPrice));
+                    }
+
+                    if (vaultPrice > 0) {
+                        player.sendMessage(Jobs.getLanguage().getMessage("command.shop.info.Paid", "%amount%", Jobs.getEconomy().getEconomy().format(vaultPrice)));
                     }
 
                     for (String one : item.getCommands()) {
@@ -266,17 +310,6 @@ public class ShopManager {
                         CMIItemStack citem = one.getItemStack(player, ahead);
                         if (citem != null && !ahead.isAsyncHead())
                             GiveItem.giveItemForPlayer(player, citem.getItemStack());
-                    }
-
-                    if (item.getPointPrice() > 0) {
-                        jPlayer.getPointsData().takePoints(item.getPointPrice());
-                        Jobs.getJobsDAO().savePoints(jPlayer);
-                        player.sendMessage(Jobs.getLanguage().getMessage("command.shop.info.Paid", "%amount%", item.getPointPrice()));
-                    }
-
-                    if (item.getVaultPrice() > 0) {
-                        jPlayer.withdraw(item.getVaultPrice());
-                        player.sendMessage(Jobs.getLanguage().getMessage("command.shop.info.Paid", "%amount%", Jobs.getEconomy().getEconomy().format(item.getVaultPrice())));
                     }
 
                     openShopGui(player, page);
@@ -582,5 +615,43 @@ public class ShopManager {
 
         if (!list.isEmpty())
             CMIMessages.consoleMessage("&eLoaded &6" + list.size() + " &eshop items");
+    }
+
+    public enum PurchaseChargeResult {
+        OK,
+        INVALID_PRICE,
+        NO_POINTS,
+        NO_MONEY
+    }
+
+    public static PurchaseChargeResult chargePurchase(
+            double pointPrice,
+            double vaultPrice,
+            PlayerPoints points,
+            DoublePredicate vaultWithdraw,
+            DoubleConsumer vaultRefund) {
+        if (!Double.isFinite(pointPrice) || !Double.isFinite(vaultPrice) || pointPrice < 0D || vaultPrice < 0D) {
+            return PurchaseChargeResult.INVALID_PRICE;
+        }
+        if (pointPrice > 0D && (points == null || !points.havePoints(pointPrice))) {
+            return PurchaseChargeResult.NO_POINTS;
+        }
+        boolean chargedVault = false;
+        if (vaultPrice > 0D) {
+            if (!vaultWithdraw.test(vaultPrice)) {
+                return PurchaseChargeResult.NO_MONEY;
+            }
+            chargedVault = true;
+        }
+        if (pointPrice > 0D) {
+            if (!points.havePoints(pointPrice)) {
+                if (chargedVault && vaultRefund != null) {
+                    vaultRefund.accept(vaultPrice);
+                }
+                return PurchaseChargeResult.NO_POINTS;
+            }
+            points.takePoints(pointPrice);
+        }
+        return PurchaseChargeResult.OK;
     }
 }

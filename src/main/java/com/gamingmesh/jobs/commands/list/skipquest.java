@@ -1,6 +1,9 @@
 package com.gamingmesh.jobs.commands.list;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -112,28 +115,32 @@ public class skipquest implements Cmd {
         double amount = Jobs.getGCManager().skipQuestCost;
         BufferedEconomy econ = Jobs.getEconomy();
         Player player = jPlayer.getPlayer();
+        boolean chargeable = amount > 0 && player != null;
 
-        if (amount > 0 && player != null) {
-            if (!econ.getEconomy().hasMoney(player, amount)) {
-                JLC.economy_error_nomoney.sendMessage(sender);
-                return null;
-            }
-
-            econ.getEconomy().withdrawPlayer(player, amount);
+        if (chargeable && (!Double.isFinite(amount) || !econ.getEconomy().hasMoney(player, amount))) {
+            JLC.economy_error_nomoney.sendMessage(sender);
+            return null;
         }
-        // Add confirmation if configured
-        if (Jobs.getGCManager().EnableConfirmation) {
-            java.util.UUID uuid = jPlayer.getUniqueId();
 
-            if (!Util.SKIPCONFIRM.contains(uuid)) {
-                Util.SKIPCONFIRM.add(uuid);
-                CMIScheduler.runTaskLater(plugin, () -> Util.SKIPCONFIRM.remove(uuid), 20 * Jobs.getGCManager().ConfirmExpiryTime);
-                JLC.command_skipquest_confirmationNeed.sendMessage(sender, "[questName]", old.getQuestName(),
-                        "[time]", Jobs.getGCManager().ConfirmExpiryTime);
-                return true;
-            }
+        final UUID playerUuid = jPlayer.getUniqueId();
+        SkipOutcome outcome = processSkipConfirmationAndCharge(
+                Jobs.getGCManager().EnableConfirmation,
+                Util.SKIPCONFIRM,
+                playerUuid,
+                () -> CMIScheduler.runTaskLater(plugin, () -> Util.SKIPCONFIRM.remove(playerUuid),
+                        20L * Jobs.getGCManager().ConfirmExpiryTime),
+                chargeable,
+                () -> econ.getEconomy().withdrawPlayer(player, amount));
 
-            Util.SKIPCONFIRM.remove(uuid);
+        if (outcome == SkipOutcome.NEEDS_CONFIRMATION) {
+            JLC.command_skipquest_confirmationNeed.sendMessage(sender, "[questName]", old.getQuestName(),
+                    "[time]", Jobs.getGCManager().ConfirmExpiryTime);
+            return true;
+        }
+
+        if (outcome == SkipOutcome.PAYMENT_FAILED) {
+            JLC.economy_error_nomoney.sendMessage(sender);
+            return null;
         }
 
         jPlayer.replaceQuest(old);
@@ -146,5 +153,36 @@ public class skipquest implements Cmd {
         }
 
         return true;
+    }
+
+    public enum SkipOutcome {
+        NEEDS_CONFIRMATION,
+        PAYMENT_FAILED,
+        PROCEED
+    }
+
+    public static SkipOutcome processSkipConfirmationAndCharge(
+            boolean confirmationEnabled,
+            Collection<UUID> pendingConfirmations,
+            UUID playerUuid,
+            Runnable scheduleExpiry,
+            boolean chargeable,
+            BooleanSupplier withdrawAction) {
+        if (confirmationEnabled) {
+            if (!pendingConfirmations.contains(playerUuid)) {
+                pendingConfirmations.add(playerUuid);
+                if (scheduleExpiry != null) {
+                    scheduleExpiry.run();
+                }
+                return SkipOutcome.NEEDS_CONFIRMATION;
+            }
+            pendingConfirmations.remove(playerUuid);
+        }
+
+        if (chargeable && !withdrawAction.getAsBoolean()) {
+            return SkipOutcome.PAYMENT_FAILED;
+        }
+
+        return SkipOutcome.PROCEED;
     }
 }
