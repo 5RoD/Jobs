@@ -577,12 +577,23 @@ public class JobsListener implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onChunkChangeMove(PlayerMoveEvent event) {
-        if (!event.getPlayer().isOnline() || event.getTo() == null || !Jobs.getGCManager().canPerformActionInWorld(event.getTo().getWorld()))
+        final Location evTo = event.getTo();
+        if (evTo == null)
+            return;
+        final Location evFrom = event.getFrom();
+        if (evFrom == null)
+            return;
+        if (evFrom.getWorld() == evTo.getWorld()
+                && (evFrom.getBlockX() >> 4) == (evTo.getBlockX() >> 4)
+                && (evFrom.getBlockZ() >> 4) == (evTo.getBlockZ() >> 4))
             return;
 
         final Player player = event.getPlayer();
-        final Location toLoc = event.getTo().clone();
-        final Location fromLoc = event.getFrom().clone();
+        if (!player.isOnline() || !Jobs.getGCManager().canPerformActionInWorld(evTo.getWorld()))
+            return;
+
+        final Location toLoc = evTo.clone();
+        final Location fromLoc = evFrom.clone();
 
         CMIScheduler.runAtLocationLater(plugin, toLoc, () -> {
             final Chunk to = toLoc.getChunk();

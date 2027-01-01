@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -129,8 +130,16 @@ public class Placeholder {
 		private String[] vars;
 		private List<Integer> groups = new ArrayList<>();
 		private ChatFilterRule rule;
+		private final String fullName;
+
+		private static final JobsPlaceHolders[] VALUES = values();
+		private static final Object CACHE_MISS = new Object();
+		private static final int MAX_LOOKUP_CACHE = 2048;
+		private static final ConcurrentHashMap<String, Object> BY_NAME_CACHE = new ConcurrentHashMap<>(128);
+		private static final ConcurrentHashMap<String, Object> BY_NAME_EXACT_CACHE = new ConcurrentHashMap<>(128);
 
 		JobsPlaceHolders(String... vars) {
+			this.fullName = pref + "_" + name();
 			Matcher matcher = numericalRule.getMatcher(toString());
 			if (matcher != null) {
 				rule = new ChatFilterRule();
@@ -152,67 +161,92 @@ public class Placeholder {
 		}
 
 		public static JobsPlaceHolders getByName(String name) {
+			if (name == null) {
+				return null;
+			}
+			Object cached = BY_NAME_CACHE.get(name);
+			if (cached != null) {
+				return cached == CACHE_MISS ? null : (JobsPlaceHolders) cached;
+			}
+
 			String original = name;
+			JobsPlaceHolders matched = null;
 
-			for (JobsPlaceHolders one : JobsPlaceHolders.values()) {
-				if (!one.isComplex() && one.toString().equalsIgnoreCase(name))
-					return one;
+			for (JobsPlaceHolders one : VALUES) {
+				if (!one.isComplex() && one.toString().equalsIgnoreCase(name)) {
+					matched = one;
+					break;
+				}
 			}
 
-			for (JobsPlaceHolders one : JobsPlaceHolders.values()) {
-				if (!one.isComplex() && one.getName().equalsIgnoreCase(name))
-					return one;
+			if (matched == null) {
+				for (JobsPlaceHolders one : VALUES) {
+					if (!one.isComplex() && one.getName().equalsIgnoreCase(name)) {
+						matched = one;
+						break;
+					}
+				}
 			}
 
-			name = pref + name;
-			for (JobsPlaceHolders one : JobsPlaceHolders.values()) {
-				if (!one.isComplex() && one.getName().equalsIgnoreCase(name))
-					return one;
+			if (matched == null) {
+				String prefixed = pref + name;
+				for (JobsPlaceHolders one : VALUES) {
+					if (!one.isComplex() && one.getName().equalsIgnoreCase(prefixed)) {
+						matched = one;
+						break;
+					}
+				}
 			}
 
-			JobsPlaceHolders bestMatch = null;
-			name = "%" + pref + "_" + original + "%";
-			for (JobsPlaceHolders one : JobsPlaceHolders.values()) {
-				if (one.isComplex() && !one.getComplexRegexMatchers(name).isEmpty())
-					bestMatch = one;
+			if (matched == null) {
+				String wrapped = "%" + pref + "_" + original + "%";
+				for (JobsPlaceHolders one : VALUES) {
+					if (one.isComplex() && !one.getComplexRegexMatchers(wrapped).isEmpty())
+						matched = one;
+				}
 			}
 
-//	    For MVdWPlaceholderAPI
-//	    if (Jobs.getInstance().isMVdWPlaceholderAPIEnabled() && original.startsWith(pref+"_")) {
-//		String t = "{" + original + "}";
-//		for (JobsPlaceHolders one : JobsPlaceHolders.values()) {
-//		    if (!one.isComplex())
-//			continue;
-//		    if (!one.getComplexRegexMatchers(t).isEmpty()) {
-//			return one;
-//		    }
-//		}
-//	    }
-
-			return bestMatch;
+			if (BY_NAME_CACHE.size() >= MAX_LOOKUP_CACHE) {
+				BY_NAME_CACHE.clear();
+			}
+			BY_NAME_CACHE.putIfAbsent(original, matched != null ? matched : CACHE_MISS);
+			return matched;
 		}
 
 		public static JobsPlaceHolders getByNameExact(String name) {
-			name = name.toLowerCase();
+			if (name == null) {
+				return null;
+			}
+			Object cached = BY_NAME_EXACT_CACHE.get(name);
+			if (cached != null) {
+				return cached == CACHE_MISS ? null : (JobsPlaceHolders) cached;
+			}
+
+			String lower = name.toLowerCase();
 
 			// Should iterate over all placeholders to match the correct one
 			// for example with %jobsr_plimit_tleft_money%
 			JobsPlaceHolders bestMatch = null;
-			for (JobsPlaceHolders one : JobsPlaceHolders.values()) {
+			String wrapped = "%" + lower + "%";
+			for (JobsPlaceHolders one : VALUES) {
 				if (one.isComplex()) {
-					if (!one.getComplexRegexMatchers("%" + name + "%").isEmpty()) {
+					if (!one.getComplexRegexMatchers(wrapped).isEmpty()) {
 						bestMatch = one;
 					}
-				} else if (one.getName().equals(name)) {
+				} else if (one.getName().equals(lower)) {
 					bestMatch = one;
 				}
 			}
 
+			if (BY_NAME_EXACT_CACHE.size() >= MAX_LOOKUP_CACHE) {
+				BY_NAME_EXACT_CACHE.clear();
+			}
+			BY_NAME_EXACT_CACHE.putIfAbsent(name, bestMatch != null ? bestMatch : CACHE_MISS);
 			return bestMatch;
 		}
 
 		public String getName() {
-			return pref + "_" + name();
+			return fullName;
 		}
 
 		public String getFull() {

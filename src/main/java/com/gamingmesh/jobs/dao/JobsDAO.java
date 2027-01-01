@@ -58,7 +58,7 @@ import net.Zrips.CMILib.Version.Schedulers.CMIScheduler;
 public abstract class JobsDAO {
 
     private JobsConnectionPool pool;
-    private static String prefix;
+    private static volatile String prefix;
     private Jobs plugin;
 
     private static DataBaseType dbType = DataBaseType.SqLite;
@@ -466,8 +466,26 @@ public abstract class JobsDAO {
             return c;
         }
 
+        private static final class TableNameCache {
+            final String prefix;
+            final String fullName;
+            TableNameCache(String prefix, String fullName) {
+                this.prefix = prefix;
+                this.fullName = fullName;
+            }
+        }
+
+        private volatile TableNameCache tableNameCache;
+
         public String getTableName() {
-            return prefix + tableName;
+            String p = prefix;
+            TableNameCache c = tableNameCache;
+            if (c != null && java.util.Objects.equals(p, c.prefix)) {
+                return c.fullName;
+            }
+            String built = p + tableName;
+            tableNameCache = new TableNameCache(p, built);
+            return built;
         }
     }
 
