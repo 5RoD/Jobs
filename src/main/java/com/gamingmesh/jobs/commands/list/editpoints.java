@@ -32,6 +32,10 @@ public class editpoints implements Cmd {
             CMIMessages.sendMessage(sender, LC.info_UseInteger);
             return false;
         }
+        if (!Double.isFinite(amount)) {
+            CMIMessages.sendMessage(sender, LC.info_UseInteger);
+            return false;
+        }
 
         PlayerPoints pointInfo = jPlayer.getPointsData();
         switch (args[0].toLowerCase()) {
